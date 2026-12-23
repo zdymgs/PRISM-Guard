@@ -1,1 +1,1 @@
-"""Dataset-specific numerical kernels."""
+"""Alignment, gates and session decoders."""

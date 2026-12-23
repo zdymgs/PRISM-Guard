@@ -1,1 +1,1 @@
-"""PRISM target construction and PRISM-D student models."""
+"""PRISM-Guard: offline label correction and on-device session decoding."""

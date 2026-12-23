@@ -1,206 +1,121 @@
-"""CUHK-X target construction from source OOF and held expert banks."""
+"""CUHK-X teacher: stacker, repeat peers, constrained session decoding, gates, path selection.
 
+``fit`` learns everything from labeled clips. ``apply`` labels an unlabeled pool and takes no labels.
+"""
 from __future__ import annotations
+
+from dataclasses import dataclass, field
 
 import numpy as np
 from scipy.special import logsumexp
-from threadpoolctl import threadpool_limits
 
-from ..core.activity import TransitionModel as FirstOrder, _decode
-from ..core.content import apply_group, apply_seq, crossfit, features, prob, stack_fit
-from ..core.sequence import (
-    DecoderConfig,
-    RecordingMetadata,
-    build_sessions,
-    decode_sessions,
-    fit_transition_model,
-)
-from ..core.sequence_thresholds import gate_features, select_gate
-from ..core.thresholds import choose_threshold
-from ..eval.metrics import metrics, paired
+from ..core import content
+from ..core.sequence import DecoderConfig, build_sessions, decode_sessions, fit_transition_model
 from .repeats import graph
 
-
-def _select_group(base, probability, labels):
-    if np.array_equal(base, probability.argmax(1)):
-        return {"threshold": 2., "net": 0, "rescue": 0, "harm": 0, "changed": 0}
-    return choose_threshold(base, probability.argmax(1), probability, labels)
+CLASSES = 40
 
 
-def _select_sequence(base, probability, proposal, labels):
-    if np.array_equal(base, proposal):
-        return {
-            "score_index": 0, "threshold": 2., "net": 0,
-            "rescue": 0, "harm": 0, "changed": 0,
-        }
-    return select_gate(base, proposal, gate_features(probability, base, proposal), labels)
+@dataclass
+class Chain:
+    stacker: object
+    aggregator: object
+    group_gate: dict
+    sequence_gate: dict
+    direct_sequence_gate: dict
+    transitions: object
+    decoder: DecoderConfig
+    alpha: float
+    path: str
+    path_records: list = field(default_factory=list)
 
 
-def _forward_filter(emission, transition, chunks):
-    """Causal Bayesian filter with raw transitions and no end prior or gate."""
-    out = np.empty_like(emission, dtype=np.float64)
-    for chunk in chunks:
-        alpha = transition.start_log_probability.copy()
-        for t, i in enumerate(chunk):
+def decoder_config(cfg):
+    return DecoderConfig(cfg["session_gap_seconds"], cfg["transition_weight"], cfg["trigram_backoff"],
+                         cfg["beam_width"], cfg.get("repeat_penalty", np.inf))
+
+
+def fit_score(p, label, alpha):
+    """Log fit of every activity: the probability mixed with the label the clip already has."""
+    return np.log(np.maximum(alpha * p + (1 - alpha) * np.eye(p.shape[1])[label], 1e-9))
+
+
+def online_filter(p, transitions, sessions):
+    """Forward filtering: a clip is labeled without the later clips of its session."""
+    out = p.argmax(1)
+    alone = np.setdiff1d(np.arange(len(p)), np.concatenate(sessions) if sessions else [])
+    for rows in [*sessions, *alone[:, None]]:
+        state = transitions.start_log_probability
+        for t, i in enumerate(rows):
             if t:
-                alpha = logsumexp(alpha[:, None] + transition.transition_log_probability, axis=0)
-            alpha = alpha + np.log(np.maximum(emission[i], 1e-300))
-            alpha -= logsumexp(alpha)
-            out[i] = np.exp(alpha)
+                state = logsumexp(state[:, None] + transitions.bigram_log_probability, axis=0)
+            state = state + np.log(np.maximum(p[i], 1e-300))
+            state = state - logsumexp(state)
+            out[i] = state.argmax()
     return out
 
 
-def build_cuhkx_targets(
-    source_bank,
-    target_bank,
-    source_labels,
-    inner_fold,
-    source_metadata: RecordingMetadata,
-    target_metadata: RecordingMetadata,
-    *,
-    label_role="source",
-    include_controls=False,
-):
-    """Construct six paths and select one using source or selection labels.
-
-    Banks have shape ``[rows, experts, 40]`` in the same expert order. Source
-    expert predictions are already out of fold. ``inner_fold`` contains their
-    existing three-way, subject-disjoint partition. Metadata rows align with
-    each bank. Transition fitting uses all source labels; DIRECT and group
-    stacking use the supplied inner partition.
-    """
-    if label_role not in ("source", "selection"):
-        raise PermissionError("evaluation labels cannot select a path")
-    sbank, tbank = np.asarray(source_bank), np.asarray(target_bank)
-    if sbank.ndim != 3 or tbank.ndim != 3 or sbank.shape[2] != 40 or tbank.shape[2] != 40:
-        raise ValueError("CUHK-X expert banks must have shape [rows, experts, 40]")
-    y, inner = np.asarray(source_labels), np.asarray(inner_fold)
-    sid, tid = source_metadata.sample_ids, target_metadata.sample_ids
-    su, tu = source_metadata.users, target_metadata.users
-    assert not set(sid) & set(tid) and not set(su) & set(tu)
-
-    with threadpool_limits(2):
-        cv = [
-            (np.flatnonzero(inner != j), np.flatnonzero(inner == j))
-            for j in range(3)
-        ]
-        assert all(not set(su[tr]) & set(su[va]) for tr, va in cv)
-        sx = np.sqrt(sbank).reshape(len(sid), -1)
-        tx = np.sqrt(tbank).reshape(len(tid), -1)
-        sd = crossfit(sx, y, cv)
-        dm = stack_fit(sx, y)
-        td = prob(dm, tx)
-        sb, tb = sd.argmax(1), td.argmax(1)
-        sp, sm, _ = graph(sid, sb, sbank, source_metadata)
-        tp, tm, _ = graph(tid, tb, tbank, target_metadata)
-        sfx, tfx = features(sbank, sb, sp), features(tbank, tb, tp)
-        sg = crossfit(sfx, y, cv, True)
-        gm = stack_fit(sfx, y, True)
-        tg = prob(gm, tfx)
-        gg = _select_group(sb, sg, y)
-        sclass, tclass = apply_group(sb, sg, gg), apply_group(tb, tg, gg)
-        sblocks = build_sessions(np.arange(len(sid)), sm, 30., "anonymous_date")
-        tblocks = build_sessions(np.arange(len(tid)), tm, 30., "anonymous_date")
-        tr = fit_transition_model(y, sblocks, 40, 1., alpha=.25)
-        cfg = DecoderConfig(30., .45, 1., 50)
-        first = FirstOrder(
-            tr.start_log_probability, tr.end_log_probability, tr.bigram_log_probability
-        )
-
-        def decode(p, b, blocks):
-            return decode_sessions(
-                np.log(np.maximum(.65 * p + .35 * np.eye(40)[b], 1e-9)),
-                blocks, tr, cfg,
-            )
-
-        sq, tq = decode(sg, sclass, sblocks), decode(tg, tclass, tblocks)
-        qgate = _select_sequence(sclass, sg, sq, y)
-        ss, ts = apply_seq(sclass, sg, sq, qgate), apply_seq(tclass, tg, tq, qgate)
-        ds, dt = decode(sd, sb, sblocks), decode(td, tb, tblocks)
-        dgate = _select_sequence(sb, sd, ds, y)
-        dsg, dtg = apply_seq(sb, sd, ds, dgate), apply_seq(tb, td, dt, dgate)
-
-        def online(p, blocks):
-            covered = set()
-            for chunk in blocks:
-                covered.update(chunk)
-            singleton = [np.array([i]) for i in range(len(p)) if i not in covered]
-            return _forward_filter(p, first, blocks + singleton).argmax(1)
-
-        predictions = {
-            "direct": tb,
-            "group": tclass,
-            "sequence": ts,
-            "direct_sequence": dtg,
-            "direct_sequence_nogate": dt,
-            "online_forward": online(td, tblocks),
-        }
-        paths = {
-            "direct": sb,
-            "group": sclass,
-            "sequence": ss,
-            "direct_sequence": dsg,
-            "direct_sequence_nogate": ds,
-            "online_forward": online(sd, sblocks),
-        }
-        records = [
-            {"path": name, **metrics(y, pp, 40), **paired(y, sb, pp)}
-            for name, pp in paths.items()
-        ]
-        winner = max(
-            records,
-            key=lambda row: (row["net"], row["rescues"], -row["harms"], -row["changed"]),
-        )
-
-        if include_controls:
-            # E1R controls share the already fitted source-only heads and gates.
-            def mean_probability(bank, peers):
-                p = np.stack([
-                    np.sqrt(bank[[i, *pp]]).mean(axis=(0, 1))
-                    for i, pp in enumerate(peers)
-                ])
-                return p / p.sum(1, keepdims=True)
-
-            fixed_gate = _select_group(sb, mean_probability(sbank, sp), y)
-            no_peers = [[] for _ in tid]
-            position, _, _ = graph(tid, tb, tbank, target_metadata, mode="position")
-            emission = .65 * td + .35 * np.eye(40)[tb]
-            naive = tb.copy()
-            for chunk in tblocks:
-                naive[chunk] = _decode(emission[chunk], first, .45)
-            controls = {
-                "equal_mean": tbank.mean(1).argmax(1),
-                "order_only": decode_sessions(
-                    np.full((len(tid), 40), -np.log(40)), tblocks, tr, cfg
-                ),
-                "direct_viterbi_naive": naive,
-                "group_no_peers": apply_group(tb, prob(gm, features(tbank, tb, no_peers)), gg),
-                "group_nogate": tg.argmax(1),
-                "group_fixed_mean": apply_group(tb, mean_probability(tbank, tp), fixed_gate),
-                "group_posalign_peers": apply_group(
-                    tb, prob(gm, features(tbank, tb, position)), gg
-                ),
-            }
-            for seed in range(2026101501, 2026101506):
-                peers, _, _ = graph(
-                    tid, tb, tbank, target_metadata, mode="shuffle", seed=seed
-                )
-                controls[f"group_shuffled_peers_seed{seed}"] = apply_group(
-                    tb, prob(gm, features(tbank, tb, peers)), gg
-                )
-
-    result = {
-        "predictions": {name: value.astype(np.int64) for name, value in predictions.items()},
-        "source_predictions": {name: value.astype(np.int64) for name, value in paths.items()},
-        "selected_path": winner["path"],
-        "selection_records": records,
-        "gates": {
-            "group_gate": gg,
-            "sequence_gate": qgate,
-            "direct_sequence_gate": dgate,
-        },
+def _paths(p_direct, direct, p_group, group, sessions, transitions, decoder, alpha, gate_full, gate_direct):
+    """All candidate label paths. The gates are callables so that fit and apply share this code."""
+    decode = lambda p, label: decode_sessions(fit_score(p, label, alpha), sessions, transitions, decoder)
+    full, decoded = decode(p_group, group), decode(p_direct, direct)
+    return {
+        "direct": direct,
+        "group": group,
+        "full_chain": gate_full(group, p_group, full),
+        "direct_sequence": gate_direct(direct, p_direct, decoded),
+        "direct_sequence_nogate": decoded,
+        "online_filter": online_filter(p_direct, transitions, sessions),
     }
-    if include_controls:
-        result["controls"] = {name: p.astype(np.int64) for name, p in controls.items()}
-        result["control_policies"] = {"fixed_mean_gate": fixed_gate}
-    return result
+
+
+def fit(bank, labels, inner_fold, metadata, cfg):
+    """bank: out-of-fold expert probabilities [clips, experts, 40]; inner_fold: 0, 1 or 2 per clip."""
+    folds = [(np.flatnonzero(inner_fold != k), np.flatnonzero(inner_fold == k)) for k in range(3)]
+    gap, alpha, decoder = cfg["session_gap_seconds"], cfg["emission_alpha"], decoder_config(cfg)
+    x = np.sqrt(bank).reshape(len(bank), -1)
+    p_direct = content.crossfit(x, labels, folds)
+    direct = p_direct.argmax(1)
+    peers = graph(metadata.sample_ids, direct, bank, metadata, gap)[0]
+    xg = content.features(bank, direct, peers)
+    p_group = content.crossfit(xg, labels, folds, weighted=True)
+    group_gate = content.select_group(direct, p_group, labels)
+    group = content.apply_group(direct, p_group, group_gate)
+    sessions = build_sessions(np.arange(len(bank)), metadata, gap, "anonymous_date")
+    transitions = fit_transition_model(labels, sessions, CLASSES, cfg["trigram_backoff"], cfg["transition_smoothing"])
+
+    gates = {}
+
+    def learn(name):
+        def gate(base, p, proposal):
+            gates[name] = content.select_seq(base, p, proposal, labels)
+            return content.apply_seq(base, p, proposal, gates[name])
+        return gate
+
+    paths = _paths(p_direct, direct, p_group, group, sessions, transitions, decoder, alpha,
+                   learn("full"), learn("direct"))
+    records = []
+    for name, prediction in paths.items():
+        rescued = int(((direct != labels) & (prediction == labels)).sum())
+        harmed = int(((direct == labels) & (prediction != labels)).sum())
+        records.append({"path": name, "net": rescued - harmed, "rescued": rescued, "harmed": harmed,
+                        "changed": int((prediction != direct).sum())})
+    best = max(records, key=lambda r: (r["net"], r["rescued"], -r["harmed"], -r["changed"]))
+    return Chain(content.stack_fit(x, labels), content.stack_fit(xg, labels, weighted=True), group_gate,
+                 gates["full"], gates["direct"], transitions, decoder, alpha, best["path"], records)
+
+
+def apply(chain, bank, metadata):
+    """Labels of every path for unlabeled clips; ``selected`` is the PRISM-Guard label."""
+    gap = chain.decoder.gap_seconds
+    p_direct = content.prob(chain.stacker, np.sqrt(bank).reshape(len(bank), -1))
+    direct = p_direct.argmax(1)
+    peers = graph(metadata.sample_ids, direct, bank, metadata, gap)[0]
+    p_group = content.prob(chain.aggregator, content.features(bank, direct, peers))
+    group = content.apply_group(direct, p_group, chain.group_gate)
+    sessions = build_sessions(np.arange(len(bank)), metadata, gap, "anonymous_date")
+    use = lambda gate: lambda base, p, proposal: content.apply_seq(base, p, proposal, gate)
+    out = _paths(p_direct, direct, p_group, group, sessions, chain.transitions, chain.decoder, chain.alpha,
+                 use(chain.sequence_gate), use(chain.direct_sequence_gate))
+    out["selected"] = out[chain.path]
+    return out

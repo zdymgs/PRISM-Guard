@@ -49,4 +49,3 @@ def choose_threshold(base, proposal, probability, labels):
         else {"threshold": 2.0, "changed": 0, "rescue": 0, "harm": 0, "net": 0}
     )
 
-from .sequence_thresholds import gate_features, select_gate

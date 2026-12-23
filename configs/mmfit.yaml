@@ -1,48 +1,10 @@
-data_root: ../private-data
-cache_root: ../private-cache
-output_root: ../prism-output
-eta: 0.0005
-bootstrap_repetitions: 2000
-bootstrap_seed: 20261015
-random_peer_seeds:
-- 2026101501
-- 2026101502
-- 2026101503
-- 2026101504
-- 2026101505
-dataset: MM-Fit
-classes: 11
-seed: 20260927
-direct_weights:
-- 0
-- 0.25
-- 0
-- 0.25
-- 0
-- 0.5
-emission_scale: 0.2
-transition_lambda: 0.1
-transition_smoothing: 1.0
-gap_seconds: 1.5
-DG_margin: 0.95
-DS_gate_threshold: 0.4
-# Read-only defaults from prism/core/workout_peers.py: bout_repeat_peers.
-bout_peers:
-  threshold: 0.85
-  min_gap: 10.0
-  max_gap: 600.0
-  max_bouts: 8
-# Read-only defaults from prism/core/workout.py: RepeatConfig.
-repeat_kernel_defaults:
-  min_gap_seconds: 10.0
-  max_gap_seconds: 600.0
-  top_k: 3
-  similarity_threshold: 0.0
-  mutual: false
-  peer_weight: 0.5
-# Read-only defaults from prism/core/workout.py: SequenceConfig.
-sequence_kernel_defaults:
-  gap_seconds: 1.5
-  transition_weight: 0.45
-  emission_scale: 1.0
-  path_mix: 0.51
+# Official split. The validation workouts form the unlabeled pool.
+pool_workouts: [w14, w15, w19]
+test_workouts: [w00, w05, w12, w13, w20]
+seeds: [1, 2, 3]
+
+transition_smoothing: 0.5
+prior_powers: [0, 0.25, 0.5, 1]                       # selected on labeled windows
+gate_thresholds: [0, 0.5, 0.7, 0.8, 0.9, 0.95, 0.99]  # selected on labeled windows
+
+bootstrap_seed: 0

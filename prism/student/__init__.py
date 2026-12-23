@@ -1,1 +1,1 @@
-"""PRISM-D student architectures and distillation."""
+"""Compact student models (PRISM-Guard-D). They read the local inputs of one clip."""

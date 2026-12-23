@@ -1,1 +1,0 @@
-"""Native student model components."""

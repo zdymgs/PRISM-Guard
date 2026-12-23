@@ -27,6 +27,7 @@ class DecoderConfig:
     transition_weight: float
     trigram_backoff: float
     beam_width: int
+    repeat_penalty: float = np.inf
 
 
 @dataclass(frozen=True)
@@ -135,7 +136,14 @@ def decode_unique_beam_paths(
     model: TransitionModel,
     transition_weight: float,
     beam_width: int,
+    repeat_penalty: float = np.inf,
 ) -> tuple[np.ndarray, np.ndarray]:
+    """Beam search over the labelings of one session, best labeling first.
+
+    An activity that already occurred in the session costs ``repeat_penalty`` in
+    log-score. The default (infinity) forbids repeats, a finite value gives the
+    soft no-repeat constraint.
+    """
     emission = np.asarray(emission_log_probability, dtype=np.float64)
     if emission.ndim != 2:
         raise ValueError("emission_log_probability must have shape [time, class]")
@@ -147,7 +155,7 @@ def decode_unique_beam_paths(
         )
     if num_classes > 63:
         raise ValueError("The uint64 no-repeat mask supports at most 63 classes")
-    if length > num_classes:
+    if np.isinf(repeat_penalty) and length > num_classes:
         raise ValueError("A no-repeat sequence cannot be longer than num_classes")
     if beam_width <= 0:
         raise ValueError("beam_width must be positive")
@@ -174,7 +182,7 @@ def decode_unique_beam_paths(
             + emission[time_index][None, :]
             + transition_weight * transition
         )
-        candidates[(used[:, None] & class_bits[None, :]) != 0] = -np.inf
+        candidates[(used[:, None] & class_bits[None, :]) != 0] -= repeat_penalty
         flat = candidates.ravel()
         finite_count = int(np.isfinite(flat).sum())
         keep_count = min(int(beam_width), finite_count)
@@ -200,6 +208,7 @@ def decode_unique_beam_posterior(
     transition_weight: float,
     beam_width: int,
     posterior_temperature: float = 1.0,
+    repeat_penalty: float = np.inf,
 ) -> BeamPosterior:
     """Marginalize the retained structured paths into uncertainty-aware targets.
 
@@ -215,6 +224,7 @@ def decode_unique_beam_posterior(
         model,
         transition_weight=transition_weight,
         beam_width=beam_width,
+        repeat_penalty=repeat_penalty,
     )
     scaled = (path_scores - np.max(path_scores)) / float(posterior_temperature)
     path_probability = np.exp(scaled)
@@ -236,12 +246,14 @@ def decode_unique_beam(
     model: TransitionModel,
     transition_weight: float,
     beam_width: int,
+    repeat_penalty: float = np.inf,
 ) -> np.ndarray:
     paths, _ = decode_unique_beam_paths(
         emission_log_probability,
         model,
         transition_weight=transition_weight,
         beam_width=beam_width,
+        repeat_penalty=repeat_penalty,
     )
     return paths[0]
 
@@ -253,11 +265,13 @@ def decode_sessions(
     config: DecoderConfig,
 ) -> np.ndarray:
     predictions = np.asarray(base_log_probability).argmax(axis=1).astype(np.int64)
+    soft = {} if np.isinf(config.repeat_penalty) else {"repeat_penalty": config.repeat_penalty}
     for session in sessions:
         predictions[session] = decode_unique_beam(
             base_log_probability[session],
             model,
             transition_weight=config.transition_weight,
             beam_width=config.beam_width,
+            **soft,
         )
     return predictions

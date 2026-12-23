@@ -1,55 +1,59 @@
-# Local data interfaces
+# Input files
 
-Obtain the datasets from their official providers and prepare pretrained weights locally. Store datasets, caches, posterior banks and outputs outside this repository.
+Request the datasets from their providers. Keep the files below outside the repository. Each dataset has its own folder and all arrays of a dataset use the same clip order.
 
-## Expert banks for target construction
+`labels.npy` holds one integer label per clip. The scripts use the labels of the pool only for the `true_pool` student model and for scoring, and the labels of the test clips only for scoring.
 
-Each JSON bundle has aligned `record_id` and an `expert_bank` array of shape `[N, E, C]`. Set `expert_bank_dtype` to the original array dtype (`float32` or `float64`). Keep expert order identical across source, selection and target bundles.
+`inner_fold` numbers three folds of the labeled participants. The expert probabilities of a labeled clip must come from experts trained without its fold. The experts for the pool and the test clips are trained on all labeled clips.
 
-| Dataset | Classes | Paper bank size | Additional fields |
-|---|---:|---:|---|
-| CUHK-X | 40 | 23 experts | `users`, `dates`, `starts` |
-| MMAct | 37 | 15 slots | `expert_names`, `availability`, `geometry`, `subject`, `scene`, `session`, `start_ms`, `end_ms`, `ordinal` |
-| MM-Fit | 11 | 6 experts | `workout`, `time`, `descriptor` |
+## CUHK-X
 
-`source.json` additionally contains source `label`; CUHK-X also supplies its existing three-way `inner_fold` partition. MMAct and MM-Fit supply `selection.json` with selection `label`. The target `posterior.json` contains no labels. CUHK-X `starts` are seconds; MMAct timing fields are milliseconds.
+`inputs.npz`
 
-For MMAct, retain all 15 bank slots and their availability masks; the configured Direct mixture and relational features use the same bank. MM-Fit expert order is `rgb`, `pose`, `imu`, `video_mae_large`, `video_jepa`, `joint`.
-
-For a Direct-only input, use `record_id` and `direct_probability[N,C]`, with optional `session` and `position`. Relational construction uses the full expert bank and its protocol fields.
-
-## Storage and command options
-
-By default, the target CLI reads `source.json`, `selection.json` and `posterior.json` from its configured cache root. Set paths with `--source-input`, `--selection-input`, `--posterior-input`, `--cache-root`, `--data-root` and `--output-root`, or the root environment variables `PRISM_DATA_ROOT`, `PRISM_CACHE_ROOT`, `PRISM_OUTPUT_ROOT`.
-
-`build_targets.py` writes `targets.json`, `target_freeze.json` and the configuration snapshot to the output directory. `targets.json` contains aligned `record_id`, `prediction`, `targets[N,C]`, `class_count` and `clusters`. `targets` is the smoothed distribution used for distillation.
-
-## Student inputs
-
-The student CLI accepts a `prism.student.v1` JSON manifest with `dataset`, aligned `record_id` and a `tensors` map. CUHK-X requires `fold` and `subject_id`; MM-Fit source visual training also requires per-record `workout` for its original stride-five sampling. Each tensor entry has a local `path`; NPZ entries also specify `key`. Paths are relative to the manifest or the chosen cache root. An optional `indices` array selects rows from an existing local cache.
-
-The tensor first dimension is the clip count `N`; the shapes below omit it.
-
-| Input | CUHK-X shape | MMAct / MM-Fit shape |
+| Array | Shape | Content |
 |---|---|---|
-| `backbone_sequence` | `[2,3,16,512]` | `[2,3,16,512]` |
-| `view_valid`, `view_quality` | `[2,16,3]` | `[2,3,16]` |
-| `global_time_position` | `[2,16]` | `[2,16]` |
-| `skeleton_features`, `skeleton_feature_mask` | `[2,16,17,13]` | `[2,16,17,13]` |
-| `skeleton_joint_mask` | `[2,16,17]` | `[2,16,17]` |
-| `skeleton_relations`, `skeleton_relation_mask` | `[2,16,18]` | `[2,16,18]` |
-| `skeleton_frame_quality` | `[2,16]` | `[2,16]` |
-| `imu_sequences` | `[2,16,5,4,16]` | `[2,16,5,4,6]` |
-| `imu_sequence_mask` | `[2,16,5,4]` | `[2,16,5,4,6]` |
-| `imu_bin_statistics` | `[2,16,5,52]` | `[2,16,5,30]` |
-| `imu_bin_mask` | `[2,16,5]` | `[2,16,5,4]` |
-| `imu_global_statistics` | `[5,48]` | `[2,5,30]` |
-| `imu_global_mask` | `[5,2]` | `[2,5]` |
+| `sample_id`, `user`, `date` | `[N]` | clip name, participant such as `user4`, recording date |
+| `start_seconds` | `[N]` | start time within the day, `nan` if unknown |
+| `video` | `[N, 6, 768]` | features of a frozen VideoMAE V2-Base encoder on IR video: two temporal windows, each with a scene, person and workspace crop |
+| `motion` | `[N, D]` | statistics of the skeleton and the IMU signals over the clip, `D` = 1,196 in the paper |
 
-See [student instructions](../experiments/students_cuhkx_3fold/README.md) for source training, C0 checkpoints and raw-image inputs used by the baseline.
+`experts_fold0.npz` to `experts_fold2.npz`, one file per outer fold
 
-## Evaluation-only labels
+| Array | Shape | Content |
+|---|---|---|
+| `sample_id` | `[N]` | clip names |
+| `bank` | `[N, K, 40]` | probabilities of `K` experts, 23 in the paper |
+| `inner_fold` | `[N]` | 0, 1 or 2 for labeled clips, -1 for the outer fold |
 
-Evaluation labels use a separate JSON object with aligned `record_id` and integer `label`. Reference predictions use `record_id` and `prediction`. The evaluation command reads these after target construction and freezing.
+## MMAct
 
-Analysis scripts consume locally generated clip metadata and predictions in the schemas described in [analysis instructions](../experiments/analysis/README.md).
+One clip is one annotated interval.
+
+`inputs.npz`
+
+| Array | Shape | Content |
+|---|---|---|
+| `subject`, `scene`, `session`, `start_ms` | `[N]` | integers from the annotation files |
+| `video` | `[N, 512]` | feature of a frozen MC3-18 encoder |
+| `pose`, `pose_mask` | `[N, 2, 16, 17, 3]`, `[N, 2, 16, 17]` | 2D joints in two windows of 16 frames, the third value is not used |
+| `imu`, `imu_mask` | `[N, 2, 16, 4, 9]` | phone and watch signals on the same time grid |
+
+`experts.npz`: `bank` `[N, K, 37]` with 13 experts in the paper, `available` `[N, K]` marks experts with valid input, `inner_fold` `[N]`.
+
+## MM-Fit
+
+One clip is one 5 s window with a stride of 1 s.
+
+`inputs.npz`
+
+| Array | Shape | Content |
+|---|---|---|
+| `workout`, `person`, `center_frame` | `[N]` | workout such as `w14`, participant, center of the window |
+| `pose`, `pose_mask` | `[N, 30, 17, 3]`, `[N, 30]` | centered and scaled 3D pose |
+| `imu`, `imu_mask` | `[N, 100, 24]`, `[N, 4]` | accelerometer and gyroscope of four devices |
+
+`experts.npz`: `bank` `[N, K, 11]` with 6 experts in the paper. Classes 0 to 9 are the exercises and class 10 is no exercise.
+
+## Output
+
+`teacher` writes `pool_labels.npz` with one label vector per method and -1 outside the pool. `student` writes `student_<model>_<seed>.npz` with the single-clip probabilities and the decoded output.

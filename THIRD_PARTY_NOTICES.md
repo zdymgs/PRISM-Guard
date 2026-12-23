@@ -10,8 +10,7 @@ The MIT license in this repository covers PRISM-Guard-authored code. Libraries, 
 | PyTorch | BSD-3-Clause | [LICENSE](https://github.com/pytorch/pytorch/blob/main/LICENSE) |
 | torchvision, including MC3-18 | BSD-3-Clause | [v0.24.1 LICENSE](https://github.com/pytorch/vision/blob/v0.24.1/LICENSE) |
 | PyYAML, pytest | MIT | [PyYAML](https://github.com/yaml/pyyaml), [pytest](https://github.com/pytest-dev/pytest) |
-| threadpoolctl, joblib | BSD-3-Clause | [threadpoolctl](https://github.com/joblib/threadpoolctl), [joblib](https://github.com/joblib/joblib) |
-| Matplotlib | Matplotlib license, based on the PSF license | [LICENSE](https://github.com/matplotlib/matplotlib/blob/main/LICENSE/LICENSE) |
+| threadpoolctl | BSD-3-Clause | [threadpoolctl](https://github.com/joblib/threadpoolctl) |
 | Pillow | HPND / PIL software license | [LICENSE](https://github.com/python-pillow/Pillow/blob/main/LICENSE) |
 | OpenCV | Apache-2.0; binary distributions include additional notices | [LICENSE](https://github.com/opencv/opencv/blob/4.x/LICENSE) |
 | Transformers, Hugging Face Hub, safetensors | Apache-2.0 | [Transformers](https://github.com/huggingface/transformers), [Hub](https://github.com/huggingface/huggingface_hub), [safetensors](https://github.com/huggingface/safetensors) |
@@ -21,7 +20,9 @@ Challenge inference calls Ultralytics for pose-based input preparation. The sour
 
 MC3-18 is called through torchvision. Obtain its Kinetics pretrained weights separately and follow the [official model documentation](https://docs.pytorch.org/vision/0.24/models/generated/torchvision.models.video.mc3_18.html).
 
-## Teacher backbones
+## Pretrained backbones named in the paper
+
+The weights of these models are not included.
 
 | Backbone | Implementation and model terms |
 |---|---|
@@ -30,9 +31,8 @@ MC3-18 is called through torchvision. Obtain its Kinetics pretrained weights sep
 | InternVideo2 | [Source](https://github.com/OpenGVLab/InternVideo/blob/main/LICENSE): Apache-2.0. The [distillation model repository](https://huggingface.co/OpenGVLab/InternVideo2_distillation_models) does not clearly state a separate weight license; confirm its terms before use. |
 | V-JEPA2 | [Source](https://github.com/facebookresearch/vjepa2/blob/main/LICENSE) and the referenced [model card](https://huggingface.co/facebook/vjepa2-vitl-fpc16-256-ssv2): MIT. |
 | LaViLa | [Source](https://github.com/facebookresearch/LaViLa/blob/main/LICENSE): MIT. Check the terms of the particular pretrained checkpoint separately. |
-| DINOv2 | Referenced [model card](https://huggingface.co/facebook/dinov2-base): Apache-2.0. |
 
-Pretrained weights and external backbone source trees are obtained separately. Included upstream license texts retain their original copyright notices.
+Included upstream license texts retain their original copyright notices.
 
 ## Datasets
 

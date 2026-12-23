@@ -115,29 +115,20 @@ def expert_evidence(
     }
     return vote.astype(np.float64), choices[mode].astype(np.float64)
 
-def graph(ids,base,bank,metadata,mode='aligned',seed=None):
-    meta=metadata;lookup={str(i):p for i,p in zip(ids,bank)};vote,_=expert_evidence(ids,base,lookup,'vote');peers=[[] for _ in ids];rng=np.random.default_rng(seed);replacement_count=0
-    for sessions in date_session_lists(np.arange(len(ids)),meta,30.):
-        for group in cluster_sessions(sessions,vote,base,meta,CONFIG):
-            ref=max(group,key=len)
+def graph(ids, base, bank, metadata, session_gap=30.0):
+    """Return the peers of every clip: the clips aligned with it in repeats of its session."""
+    lookup = {str(i): p for i, p in zip(ids, bank)}
+    vote, _ = expert_evidence(ids, base, lookup, "vote")
+    peers = [[] for _ in ids]
+    for sessions in date_session_lists(np.arange(len(ids)), metadata, session_gap):
+        for group in cluster_sessions(sessions, vote, base, metadata, CONFIG):
+            reference = max(group, key=len)
             for other in group:
-                if other is ref:continue
-                pairs=list(zip(range(min(len(ref),len(other))),range(min(len(ref),len(other))))) if mode=='position' else align_probabilities(vote[ref],vote[other],CONFIG.alignment_gap_penalty)[0]
-                for i,j in pairs:
-                    left,right=int(ref[i]),int(other[j]);peers[left].append(right);peers[right].append(left)
-    if mode=='shuffle':
-        session_by_row={}
-        # The donor stays in the original compatible session but at a random other position.
-        for session in build_sessions(np.arange(len(ids)),meta,30.,'anonymous_date'):
-            for row in session:session_by_row[int(row)]=session
-        original=peers;peers=[]
-        for i,pp in enumerate(original):
-            new=[]
-            for j in pp:
-                candidates=[int(k) for k in session_by_row[j] if k!=i and k!=j and k not in new]
-                if not candidates:candidates=[int(k) for k in session_by_row[j] if k!=i and k not in new]
-                if not candidates:raise ValueError('cannot preserve shuffled peer count')
-                k=int(rng.choice(candidates));replacement_count+=int(k!=j);new.append(k)
-            peers.append(new)
-        assert [len(p) for p in original]==[len(p) for p in peers]
-    return peers,meta,replacement_count
+                if other is reference:
+                    continue
+                pairs, _ = align_probabilities(vote[reference], vote[other], CONFIG.alignment_gap_penalty)
+                for i, j in pairs:
+                    left, right = int(reference[i]), int(other[j])
+                    peers[left].append(right)
+                    peers[right].append(left)
+    return peers, metadata, 0
